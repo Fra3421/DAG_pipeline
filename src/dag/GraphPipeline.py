@@ -1,6 +1,7 @@
 from .Node import Node
 from collections import defaultdict, deque
 
+
 class GraphPipeline:
 
   # Constructor
@@ -8,6 +9,8 @@ class GraphPipeline:
   def __init__(self):
     self.nodes = []
     self.dag = None
+    self._drop_after = []
+    self._final_outputs = set()
 
   # Hidden methods
 
@@ -33,60 +36,95 @@ class GraphPipeline:
     return producers
 
   def _link_nodes(self, producers):
-    adj = defaultdict(list)                               # for new keys, initialize to []
-    in_degree = {node.name: 0 for node in self.nodes}     # input dependencies counter
+    adj = defaultdict(list)
+    in_degree = {node.name: 0 for node in self.nodes}
 
     for node in self.nodes:
       seen_deps = set()
       for inp in node.input:
-        if inp in producers and producers[inp] != node.name:   # if the input is the output of a node and that node is not the one currently examinated:
-          src = producers[inp]                                 
-          if src not in seen_deps:                             # if that node is not linked to the current one:
-            adj[src].append(node.name)                         # link (from -> to)
-            in_degree[node.name] += 1                          # increase the input dependency counter
-            seen_deps.add(src)                                 # add the node to the set of seen nodes (to avoid double linking)
+        if inp in producers and producers[inp] != node.name:
+          src = producers[inp]
+          if src not in seen_deps:
+            adj[src].append(node.name)
+            in_degree[node.name] += 1
+            seen_deps.add(src)
     return adj, in_degree
 
   def _build_dag(self, adj, in_degree, by_name):
-    queue = deque([n for n, deg in in_degree.items() if deg == 0])     # initialize the queue with starting nodes names (nodes with no dependencies)
-    order = []                                                         # initialize the nodes order list
+    queue = deque([n for n, deg in in_degree.items() if deg == 0])
+    order = []
     while queue:
-      curr = queue.popleft()                                           # get the first element of the queue (FIFO)
-      order.append(by_name[curr])                                      # add it to the dag (as a list of operations)
+      curr = queue.popleft()
+      order.append(by_name[curr])
       for nxt in adj[curr]:
-        in_degree[nxt] -= 1                                            # decrease the dependencies for the NEXT nodes in the dag
-        if in_degree[nxt] == 0:                                        # if the NEXT node has no dependencies:
-          queue.append(nxt)                                            # add it to the queue
+        in_degree[nxt] -= 1
+        if in_degree[nxt] == 0:
+          queue.append(nxt)
 
     if len(order) != len(self.nodes):
       raise ValueError("Cycle detected in GraphPipeline.")
 
     self.dag = order
 
+  def _compute_liveness(self, producers):
+    """Precompute which keys in ctx can be dropped after each DAG step."""
+    future_needs = set()
+    drop_after = [set() for _ in self.dag]
+
+    # Walk backwards: everything needed by later nodes stays alive.
+    for i in range(len(self.dag) - 1, -1, -1):
+      node = self.dag[i]
+      # Keys produced by this node that no later node consumes are final outputs.
+      produced_unused_later = set(node.output) - future_needs
+      # Any key present after step i that is NOT in future_needs and NOT a final output
+      # can be dropped once this node finishes (if it won't be needed again).
+      candidates = (set(node.input) | set(node.output)) - future_needs - produced_unused_later
+      drop_after[i] = candidates
+
+      future_needs.update(node.input)
+
+    all_produced = set(producers.keys())
+    consumed_anywhere = {k for node in self.dag for k in node.input}
+    self._final_outputs = all_produced - consumed_anywhere
+    self._drop_after = drop_after
+
   # Public methods
 
-  def add_node(self, pipe, input, output, name = ""):
+  def add_node(self, pipe, input, output, name=""):
     self.nodes.append(Node(pipe, input, output, name))
     self.dag = None
+    self._drop_after = []
+    self._final_outputs = set()
     return self
 
   def compile(self):
     producers = self._get_producers()
 
-    by_name = {node.name: node for node in self.nodes}    # input dependencies names
+    by_name = {node.name: node for node in self.nodes}
     adj, in_degree = self._link_nodes(producers)
-    
+
     self._build_dag(adj, in_degree, by_name)
+    self._compute_liveness(producers)
     return self
 
-  def __call__(self, **initial_inputs):
+  def __call__(self, *, prune=True, keep_initial=False, **initial_inputs):
     if self.dag is None:
       self.compile()
 
     ctx = dict(initial_inputs)
-    for node in self.dag:
+    initial_keys = set(initial_inputs.keys())
+
+    for i, node in enumerate(self.dag):
       missing = [k for k in node.input if k not in ctx]
       if missing:
         raise KeyError(f"Missing inputs {missing} for node '{node.name}'.")
+
       node.run(ctx)
+
+      if prune:
+        for key in self._drop_after[i]:
+          if keep_initial and key in initial_keys:
+            continue
+          ctx.pop(key, None)
+
     return ctx

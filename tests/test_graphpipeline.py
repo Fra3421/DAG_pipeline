@@ -1,5 +1,7 @@
 from pathlib import Path
+import gc
 import sys
+import weakref
 import pytest
 
 SRC_DIR = Path(__file__).resolve().parent.parent / "src"
@@ -63,14 +65,17 @@ def test_compile_detects_cycle_with_prefix_and_suffix():
         gp.compile()
 
 
-def test_add_node_resets_compiled_dag():
+def test_add_node_resets_compiled_dag_and_liveness():
     gp = GraphPipeline()
     gp.add_node(_pipe(lambda x: x + 1), "x", "y", name="inc")
     gp.compile()
     assert gp.dag is not None
+    assert gp._drop_after
 
     gp.add_node(_pipe(lambda x: x * 2), "y", "z", name="double")
     assert gp.dag is None
+    assert gp._drop_after == []
+    assert gp._final_outputs == set()
 
 
 def test_recompile_and_execute_after_adding_node():
@@ -79,7 +84,7 @@ def test_recompile_and_execute_after_adding_node():
     first_ctx = gp(x=2)
     first_dag = gp.dag
 
-    assert first_ctx == {"x": 2, "y": 3}
+    assert first_ctx == {"y": 3}
 
     gp.add_node(_pipe(lambda y: y * 10), "y", "z", name="scale")
     assert gp.dag is None
@@ -88,7 +93,7 @@ def test_recompile_and_execute_after_adding_node():
     assert gp.dag is not None
     assert gp.dag is not first_dag
     assert [n.name for n in gp.dag] == ["inc", "scale"]
-    assert second_ctx == {"x": 2, "y": 3, "z": 30}
+    assert second_ctx == {"z": 30}
 
 
 # --- Esecuzione e topologia ---
@@ -101,7 +106,7 @@ def test_linear_chain_execution():
 
     result = gp(x=2)
 
-    assert result == {"x": 2, "a": 3, "b": 30}
+    assert result == {"b": 30}
 
 
 def test_diamond_dag_executes_in_valid_order():
@@ -127,8 +132,6 @@ def test_disconnected_branches_execute_in_shared_context():
     result = gp(a=2, b=4)
 
     assert result == {
-        "a": 2,
-        "b": 4,
         "a_out": 3,
         "b_out": 12,
         "const": 99,
@@ -161,7 +164,7 @@ def test_call_does_not_mutate_initial_inputs_dict():
     ctx = gp(**initial)
 
     assert initial == {"x": 4}
-    assert ctx == {"x": 4, "y": 8}
+    assert ctx == {"y": 8}
 
 
 def test_missing_single_input_raises_key_error():
@@ -194,3 +197,64 @@ def test_node_exception_propagates_with_partial_context():
 
     with pytest.raises(RuntimeError, match="boom in step2"):
         gp(x=1)
+
+
+# --- Ottimizzazione memoria e pruning ---
+
+
+def test_prune_true_drops_consumed_intermediates_and_keeps_final_outputs():
+    gp = GraphPipeline()
+    gp.add_node(_pipe(lambda x: x + 1), "x", "a", name="step1")
+    gp.add_node(_pipe(lambda a: a * 10), "a", "b", name="step2")
+
+    result = gp(x=2)
+
+    assert result == {"b": 30}
+    assert "x" not in result
+    assert "a" not in result
+
+
+def test_prune_false_retains_inputs_and_intermediates():
+    gp = GraphPipeline()
+    gp.add_node(_pipe(lambda x: x + 1), "x", "a", name="step1")
+    gp.add_node(_pipe(lambda a: a * 10), "a", "b", name="step2")
+
+    result = gp(prune=False, x=2)
+
+    assert result == {"x": 2, "a": 3, "b": 30}
+
+
+def test_keep_initial_retains_initial_inputs_when_pruning():
+    gp = GraphPipeline()
+    gp.add_node(_pipe(lambda x: x + 1), "x", "a", name="step1")
+    gp.add_node(_pipe(lambda a: a * 10), "a", "b", name="step2")
+
+    result = gp(prune=True, keep_initial=True, x=2)
+
+    assert result == {"x": 2, "b": 30}
+    assert "a" not in result
+
+
+def test_pruning_releases_large_intermediate_object_reference():
+    class Payload:
+        pass
+
+    observed = {}
+
+    def make_payload(_):
+        obj = Payload()
+        observed["ref"] = weakref.ref(obj)
+        return obj
+
+    def consume_payload(obj):
+        return id(obj)
+
+    gp = GraphPipeline()
+    gp.add_node(_pipe(make_payload), "seed", "big", name="producer")
+    gp.add_node(_pipe(consume_payload), "big", "digest", name="consumer")
+
+    result = gp(seed=1)
+    gc.collect()
+
+    assert "digest" in result
+    assert observed["ref"]() is None
