@@ -4,8 +4,10 @@ class Pipeline:
 
   # Constructor
 
-  def __init__(self):
+  def __init__(self, jobs=None):
     self.pipeline = []
+    if jobs:
+      self.add_jobs(jobs)
 
   # Hidden methods
 
