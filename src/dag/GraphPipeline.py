@@ -90,7 +90,7 @@ class GraphPipeline:
 
   # Public methods
 
-  def add_node(self, pipe, input, output, name=""):
+  def add_node(self, pipe, input, output, name):
     self.nodes.append(Node(pipe, input, output, name))
     self.dag = None
     self._drop_after = []
@@ -128,3 +128,29 @@ class GraphPipeline:
           ctx.pop(key, None)
 
     return ctx
+
+  def __repr__(self):
+    status = "compiled" if self.dag is not None else "uncompiled"
+    return f"GraphPipeline(nodes={len(self.nodes)}, status={status!r})"
+
+  def __str__(self):
+    if not self.nodes:
+      return "GraphPipeline(empty)"
+
+    ordered = self.dag if self.dag is not None else self.nodes
+    header_status = "DAG" if self.dag is not None else "unordered (not compiled)"
+    lines = [f"GraphPipeline [{header_status}, {len(self.nodes)} nodes]:"]
+
+    for i, node in enumerate(ordered):
+      prefix = "  └─ " if i == len(ordered) - 1 else "  ├─ "
+      line = f"{prefix}{node}"
+      if self.dag is not None and i < len(self._drop_after) and self._drop_after[i]:
+        dropped = ", ".join(sorted(self._drop_after[i]))
+        line += f"  [drop: {dropped}]"
+      lines.append(line)
+
+    if self.dag is not None:
+      finals = ", ".join(sorted(self._final_outputs)) or "none"
+      lines.append(f"  outputs: {finals}")
+
+    return "\n".join(lines)

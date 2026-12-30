@@ -16,6 +16,14 @@ class Pipeline:
       raise ValueError("Job must be a function.")
     self.pipeline.append(job)
 
+  @staticmethod
+  def _job_label(job):
+    return (
+        getattr(job, "__qualname__", None)
+        or getattr(job, "__name__", None)
+        or type(job).__name__
+    )
+
   # Public methods
 
   def add_jobs(self, jobs):
@@ -32,3 +40,12 @@ class Pipeline:
     for job in self.pipeline[1:]:
       output = job(output)
     return output
+
+  def __repr__(self):
+      labels = [self._job_label(j) for j in self.pipeline]
+      return f"Pipeline([{', '.join(labels)}])"
+  
+  def __str__(self):
+    if not self.pipeline:
+      return "Pipeline(identity)"
+    return " -> ".join(self._job_label(j) for j in self.pipeline)

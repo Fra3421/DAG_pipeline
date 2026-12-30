@@ -66,3 +66,14 @@ class Node:
         ctx[key] = val
 
     return ctx
+
+  def __repr__(self):
+    return (
+        f"Node(name={self.name!r}, input={self.input!r}, "
+        f"output={self.output!r}, pipe={self.pipe!r})"
+    )
+
+  def __str__(self):
+    inp = ", ".join(self.input) if self.input else "∅"
+    out = ", ".join(self.output) if self.output else "∅"
+    return f"[{self.name}] ({inp}) -> ({out}) via {self.pipe}"
