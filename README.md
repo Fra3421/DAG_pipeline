@@ -4,9 +4,10 @@ A lightweight, modular DAG (Directed Acyclic Graph) execution framework in Pytho
 
 ## Features
 
-- **`Pipeline`**: Chains callable jobs sequentially, forwarding positional and keyword arguments to the first job and supporting single-callable normalization.
-- **`Node`**: Wraps a `Pipeline` with validated `input` and `output` ports, single/multi-input handling, tuple/list output unpacking, and context updates.
-- **`GraphPipeline`**: Resolves dependencies from node ports, validates unique node names and output keys, detects cycles (including prefixed/suffixed cycles) via Kahn's algorithm, and executes nodes in topological order.
+- **`Pipeline`**: Chains callable jobs sequentially, forwarding positional and keyword arguments to the first job, supporting single-callable normalization, and providing readable/diagnostic string representations (`__str__` and `__repr__`).
+- **`Node`**: Wraps a `Pipeline` with validated `input` and `output` ports, single/multi-input handling, tuple/list output unpacking, context updates, and formatted `__str__` / `__repr__` output.
+- **`GraphPipeline`**: Resolves dependencies from node ports, validates unique node names and output keys, detects cycles (including prefixed/suffixed cycles) via Kahn's algorithm, executes nodes in topological order, supports explicit `compile()`, and renders DAG/unordered structure with `__str__` and `__repr__`.
+- **Context pruning & liveness analysis**: Computes key liveness backwards across the DAG so intermediate keys no longer needed downstream can be pruned during execution (`prune=True`, with optional `keep_initial=True`).
 - **Portable packaging**: Uses `src/` layout with relative package imports (`dag.*`) and `pyproject.toml` for local editable installs and Colab installs.
 
 ## Project Structure
@@ -32,7 +33,7 @@ DAG_pipeline/
 ### Local (Editable Install)
 
 ```bash
-git clone https://github.com/Fra3421/DAG_pipeline.git
+git clone [https://github.com/Fra3421/DAG_pipeline.git](https://github.com/Fra3421/DAG_pipeline.git)
 cd DAG_pipeline
 python -m venv .venv
 # Windows PowerShell
@@ -48,7 +49,7 @@ pip install -e .
 From GitHub:
 
 ```python
-!pip install -q "git+https://github.com/Fra3421/DAG_pipeline.git"
+!pip install -q "git+[https://github.com/Fra3421/DAG_pipeline.git](https://github.com/Fra3421/DAG_pipeline.git)"
 ```
 
 Or from Google Drive during development:
@@ -83,9 +84,12 @@ gp.add_node(
     name="sum_branches",
 )
 
-result = gp(x=3)
+gp.compile()
+print(gp)
+
+result = gp(x=3, prune=True, keep_initial=False)
 print(result)
-# {'x': 3, 'a': 4, 'b': 8, 'total': 12}
+# {'total': 12}  (with keep_initial=True: {'x': 3, 'total': 12})
 ```
 
 ## Running Tests
@@ -99,6 +103,7 @@ python -m pytest -v
 
 ## Design Notes
 
-- Adding a node to `GraphPipeline` resets the compiled DAG (`self.dag = None`), forcing recompilation on the next `compile()` or `__call__`.
+- Adding a node to `GraphPipeline` resets the compiled DAG (`self.dag = None`), liveness metadata, and final outputs, forcing recompilation on the next `compile()` or `__call__`.
 - Self-dependencies (`input` and `output` sharing a key on the same node) are ignored when building inter-node edges so they do not trigger false cycle errors.
 - Initial input dictionaries passed to `GraphPipeline.__call__` are shallow-copied into a working context and are not mutated.
+- Keys produced by a node that are never consumed by any downstream node are treated as final outputs and are preserved during pruning.
